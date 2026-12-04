@@ -1,0 +1,66 @@
+name: soc-siem-lab
+
+# SOC home lab — Splunk SIEM + a Linux SSH target, both in Docker.
+# The attacker is YOUR external Kali box (ssh to <docker-host-ip>:2222).
+# Target writes /var/log to the `targetlogs` volume; Splunk mounts it read-only
+# and tails auth.log via the soc_monitor app (etc/apps/soc_monitor).
+
+services:
+  splunk:
+    image: splunk/splunk:latest          # pin e.g. splunk/splunk:9.3.2 for reproducibility
+    container_name: soc-splunk
+    hostname: splunk
+    environment:
+      SPLUNK_START_ARGS: --accept-license
+      SPLUNK_GENERAL_TERMS: --accept-sgt-current-at-splunk-com
+      SPLUNK_PASSWORD: ${SPLUNK_PASSWORD:-Changeme123!}
+    ports:
+      - "8000:8000"                        # Splunk Web   -> http://localhost:8000
+      - "8089:8089"                        # mgmt/REST    -> used for verification
+    volumes:
+      - splunk-var:/opt/splunk/var         # index data (persisted)
+      - splunk-etc:/opt/splunk/etc         # config (persisted)
+      - ./splunk/monitor_app:/opt/splunk/etc/apps/soc_monitor   # the monitor input
+      - ./splunk/search_app/savedsearches.conf:/opt/splunk/etc/apps/search/local/savedsearches.conf  # brute-force alert, in Search & Reporting
+      - targetlogs:/targetlogs:ro          # read the target's /var/log
+    restart: unless-stopped
+
+  target:
+    build: ./target
+    container_name: soc-target
+    hostname: target-01
+    ports:
+      - "2222:22"                          # optional manual access: ssh user@localhost -p 2222
+    volumes:
+      - targetlogs:/var/log                # auth.log lives here, shared to Splunk
+    networks:
+      labnet:
+        ipv4_address: 10.10.0.10           # fixed so the sim can target + route to it
+    restart: unless-stopped
+
+  sim:
+    build: ./sim
+    container_name: soc-sim
+    cap_add:
+      - NET_ADMIN                          # needed to add per-session source-IP aliases
+    depends_on:
+      - target
+    environment:
+      TARGET_HOST: 10.10.0.10
+      SIM_MIN_DELAY: "4"                   # seconds between sessions (min)
+      SIM_MAX_DELAY: "18"                  # seconds between sessions (max)
+    networks:
+      - labnet                             # same bridge subnet as target => no NAT
+    restart: unless-stopped
+
+networks:
+  labnet:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.10.0.0/16
+
+volumes:
+  splunk-var:
+  splunk-etc:
+  targetlogs:
